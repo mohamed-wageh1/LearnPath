@@ -10,6 +10,10 @@
     "better-sqlite3": "^12.11.1",
     "cors": "^2.8.5",
     "express": "^4.21.0",
-    "jsonwebtoken": "^9.0.2"
+    "jsonwebtoken": "^9.0.2",
+    "@libsql/client": "^0.18.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
