@@ -34,6 +34,28 @@ function plainRow(result, row) {
 }
 
 const db = {
+  prepare(sql) {
+    return {
+      async get(...args) {
+        if (!remote) return sqlite.prepare(sql).get(...args);
+        const result = await client.execute({ sql, args });
+        return result.rows.length ? plainRow(result, result.rows[0]) : undefined;
+      },
+      async all(...args) {
+        if (!remote) return sqlite.prepare(sql).all(...args);
+        const result = await client.execute({ sql, args });
+        return result.rows.map(row => plainRow(result, row));
+      },
+      async run(...args) {
+        if (!remote) {
+          const result = sqlite.prepare(sql).run(...args);
+          return { changes: result.changes, lastInsertRowid: Number(result.lastInsertRowid || 0) };
+        }
+        const result = await client.execute({ sql, args });
+        return { changes: Number(result.rowsAffected || 0), lastInsertRowid: Number(result.lastInsertRowid || 0) };
+      }
+    };
+  },
   async get(sql, ...args) {
     if (!remote) return sqlite.prepare(sql).get(...args);
     const result = await client.execute({ sql, args });
