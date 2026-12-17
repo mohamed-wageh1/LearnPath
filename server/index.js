@@ -1,151 +1,384 @@
-// REST API. Sections map to the 12 subsystems (SS1..SS12).
-const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken'), bcrypt = require('bcryptjs'), path = require('path');
-const { db, seed, addDays, today } = require('./db');
+// REST API for LearnPath. The API is deployed separately from the Vite frontend.
+const express = require('express');
+const cors = require('cors');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const { db, initDatabase, addDays, today } = require('./db');
 const L = require('./logic');
-seed();
+
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
-  console.error('Missing JWT_SECRET. Set a strong, private JWT_SECRET in the hosting provider.');
-  process.exit(1);
+  throw new Error('Missing JWT_SECRET. Configure it in the Vercel API project.');
 }
 const SECRET = process.env.JWT_SECRET || 'learnpath-dev-secret';
-const app = express(); app.use(cors()); app.use(express.json());
-const r = express.Router();
-const wrap = f => (q, s) => { try { f(q, s); } catch (e) { s.status(400).json({ error: e.message }); } };
-const sign = u => ({ token: jwt.sign({ uid: u.id }, SECRET, { expiresIn: '7d' }), user: { id: u.id, name: u.name, email: u.email } });
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '1mb' }));
 
-// ---- SS1 Identity (FR-1, FR-2)
-r.post('/auth/register', wrap((q, s) => {
-  const { email, password, name } = q.body;
+const router = express.Router();
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const sign = user => ({
+  token: jwt.sign({ uid: user.id }, SECRET, { expiresIn: '7d' }),
+  user: { id: user.id, name: user.name, email: user.email }
+});
+const conflicts = async uid => db.prepare(
+  "SELECT s.*,e.title event FROM sessions s JOIN events e ON e.user_id=s.user_id AND e.date=s.date AND e.hour=s.hour WHERE s.user_id=? AND s.status='Planned'"
+).all(uid);
+
+// Public authentication routes
+router.post('/auth/register', wrap(async (req, res) => {
+  const { email, password, name } = req.body;
   if (!email || !password || !name) throw new Error('Name, email and password are required');
-  if (db.prepare('SELECT 1 FROM users WHERE email=?').get(email)) throw new Error('Email already registered');
-  const id = db.prepare('INSERT INTO users(email,password,name) VALUES(?,?,?)').run(email, bcrypt.hashSync(password, 8), name).lastInsertRowid;
-  s.json(sign(L.user(id)));
+  const existing = await db.prepare('SELECT 1 FROM users WHERE email=?').get(email);
+  if (existing) throw new Error('Email already registered');
+  const inserted = await db.prepare('INSERT INTO users(email,password,name) VALUES(?,?,?)')
+    .run(email, bcrypt.hashSync(password, 8), name);
+  res.json(sign(await L.user(inserted.lastInsertRowid)));
 }));
-r.post('/auth/login', wrap((q, s) => {
-  const u = db.prepare('SELECT * FROM users WHERE email=?').get(q.body.email);
-  if (!u || !bcrypt.compareSync(q.body.password || '', u.password)) throw new Error('Wrong email or password');
-  s.json(sign(u));
-}));
-r.post('/auth/reset', wrap((q, s) => { // simulation: sets the new password directly
-  const u = db.prepare('SELECT id FROM users WHERE email=?').get(q.body.email);
-  if (!u) throw new Error('No account with this email');
-  db.prepare('UPDATE users SET password=? WHERE id=?').run(bcrypt.hashSync(q.body.password, 8), u.id); s.json({ ok: true });
-}));
-r.post('/auth/logout', (q, s) => s.json({ ok: true }));
-r.use((q, s, n) => { try { q.uid = jwt.verify((q.headers.authorization || '').slice(7), SECRET).uid; n(); } catch { s.status(401).json({ error: 'Please log in' }); } });
-r.get('/profile', (q, s) => { const { password, ...u } = L.user(q.uid); s.json(u); });
-r.put('/profile', wrap((q, s) => { const b = q.body; db.prepare('UPDATE users SET name=COALESCE(?,name),major=COALESCE(?,major),year=COALESCE(?,year),sleep=COALESCE(?,sleep),wake=COALESCE(?,wake) WHERE id=?').run(b.name ?? null, b.major ?? null, b.year ?? null, b.sleep ?? null, b.wake ?? null, q.uid); s.json({ ok: true }); }));
 
-// ---- SS2 Availability (FR-3, FR-4)
-r.get('/availability', (q, s) => s.json({ busy: db.prepare('SELECT day,hour FROM busy WHERE user_id=?').all(q.uid), freeHours: L.weeklyFreeHours(q.uid) }));
-r.put('/availability', wrap((q, s) => {
-  db.prepare('DELETE FROM busy WHERE user_id=?').run(q.uid);
-  q.body.busy.forEach(b => db.prepare('INSERT OR IGNORE INTO busy VALUES(?,?,?)').run(q.uid, b.day, b.hour)); s.json({ freeHours: L.weeklyFreeHours(q.uid) });
+router.post('/auth/login', wrap(async (req, res) => {
+  const user = await db.prepare('SELECT * FROM users WHERE email=?').get(req.body.email);
+  if (!user || !bcrypt.compareSync(req.body.password || '', user.password)) throw new Error('Wrong email or password');
+  res.json(sign(user));
 }));
-const conflicts = uid => db.prepare("SELECT s.*,e.title event FROM sessions s JOIN events e ON e.user_id=s.user_id AND e.date=s.date AND e.hour=s.hour WHERE s.user_id=? AND s.status='Planned'").all(uid);
-r.get('/calendar', (q, s) => s.json({ events: db.prepare('SELECT * FROM events WHERE user_id=? ORDER BY date,hour').all(q.uid), conflicts: conflicts(q.uid) }));
-r.post('/calendar/import', wrap((q, s) => { // simulated Google Calendar import
+
+router.post('/auth/reset', wrap(async (req, res) => {
+  const user = await db.prepare('SELECT id FROM users WHERE email=?').get(req.body.email);
+  if (!user) throw new Error('No account with this email');
+  await db.prepare('UPDATE users SET password=? WHERE id=?')
+    .run(bcrypt.hashSync(req.body.password, 8), user.id);
+  res.json({ ok: true });
+}));
+
+router.post('/auth/logout', (_req, res) => res.json({ ok: true }));
+
+// All remaining routes require a valid JWT.
+router.use((req, res, next) => {
+  try {
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    req.uid = jwt.verify(token, SECRET).uid;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Please log in' });
+  }
+});
+
+// SS1 Identity
+router.get('/profile', wrap(async (req, res) => {
+  const { password, ...user } = await L.user(req.uid);
+  if (!user.id) return res.status(404).json({ error: 'User not found' });
+  res.json(user);
+}));
+
+router.put('/profile', wrap(async (req, res) => {
+  const body = req.body;
+  await db.prepare('UPDATE users SET name=COALESCE(?,name),major=COALESCE(?,major),year=COALESCE(?,year),sleep=COALESCE(?,sleep),wake=COALESCE(?,wake) WHERE id=?')
+    .run(body.name ?? null, body.major ?? null, body.year ?? null, body.sleep ?? null, body.wake ?? null, req.uid);
+  res.json({ ok: true });
+}));
+
+// SS2 Availability
+router.get('/availability', wrap(async (req, res) => {
+  const [busy, freeHours] = await Promise.all([
+    db.prepare('SELECT day,hour FROM busy WHERE user_id=?').all(req.uid),
+    L.weeklyFreeHours(req.uid)
+  ]);
+  res.json({ busy, freeHours });
+}));
+
+router.put('/availability', wrap(async (req, res) => {
+  await db.prepare('DELETE FROM busy WHERE user_id=?').run(req.uid);
+  for (const item of (Array.isArray(req.body.busy) ? req.body.busy : [])) {
+    await db.prepare('INSERT OR IGNORE INTO busy VALUES(?,?,?)').run(req.uid, item.day, item.hour);
+  }
+  res.json({ freeHours: await L.weeklyFreeHours(req.uid) });
+}));
+
+router.get('/calendar', wrap(async (req, res) => {
+  const [events, scheduledConflicts] = await Promise.all([
+    db.prepare('SELECT * FROM events WHERE user_id=? ORDER BY date,hour').all(req.uid),
+    conflicts(req.uid)
+  ]);
+  res.json({ events, conflicts: scheduledConflicts });
+}));
+
+router.post('/calendar/import', wrap(async (req, res) => {
   const mock = [['Team meeting', 1, 16], ['Dentist', 2, 17], ['Family dinner', 3, 19], ['Gym', 4, 16], ['Project demo', 5, 15]];
-  db.prepare('DELETE FROM events WHERE user_id=?').run(q.uid);
-  mock.forEach(([t, d, h]) => db.prepare('INSERT INTO events(user_id,title,date,hour) VALUES(?,?,?,?)').run(q.uid, t, addDays(today(), d), h));
-  s.json({ imported: mock.length, conflicts: conflicts(q.uid) });
-}));
-r.post('/calendar/resolve', wrap((q, s) => {
-  const c = conflicts(q.uid); c.forEach(x => db.prepare("UPDATE sessions SET status='Rescheduled' WHERE id=?").run(x.id));
-  c.forEach(x => { for (let i = 0; i < 14; i++) { const d = addDays(today(), i), h = L.freeSlots(q.uid, d)[0]; if (h !== undefined) { db.prepare('INSERT INTO sessions(user_id,topic_id,subject_id,date,hour,minutes) VALUES(?,?,?,?,?,?)').run(q.uid, x.topic_id, x.subject_id, d, h, x.minutes); break; } } });
-  s.json({ resolved: c.length });
+  await db.prepare('DELETE FROM events WHERE user_id=?').run(req.uid);
+  for (const [title, day, hour] of mock) {
+    await db.prepare('INSERT INTO events(user_id,title,date,hour) VALUES(?,?,?,?)')
+      .run(req.uid, title, addDays(today(), day), hour);
+  }
+  res.json({ imported: mock.length, conflicts: await conflicts(req.uid) });
 }));
 
-// ---- SS3/SS4/SS7 generic CRUD: subjects, topics, grades, exams (SS9), sessions (SS11)
-function crud(base, table, cols, scope, parent) {
-  const sel = `SELECT * FROM ${table} WHERE ${scope}`;
-  r.post(base, wrap((q, s) => {
-    if (parent && !db.prepare(`SELECT 1 FROM ${parent[1]} WHERE id=? AND ${parent[2]}`).get(q.body[parent[0]], q.uid)) throw new Error('Not allowed');
-    const c = cols.filter(k => k !== 'user_id'), v = c.map(k => (typeof q.body[k] === 'object' && q.body[k] !== null ? JSON.stringify(q.body[k]) : q.body[k] ?? null));
-    const all = table === 'subjects' || table === 'exams' || table === 'sessions' ? ['user_id', ...c] : c, vals = all[0] === 'user_id' ? [q.uid, ...v] : v;
-    s.json({ id: db.prepare(`INSERT INTO ${table}(${all}) VALUES(${all.map(() => '?')})`).run(...vals).lastInsertRowid });
+router.post('/calendar/resolve', wrap(async (req, res) => {
+  const scheduledConflicts = await conflicts(req.uid);
+  for (const item of scheduledConflicts) {
+    await db.prepare("UPDATE sessions SET status='Rescheduled' WHERE id=?").run(item.id);
+  }
+  for (const item of scheduledConflicts) {
+    for (let i = 0; i < 14; i++) {
+      const date = addDays(today(), i);
+      const free = await L.freeSlots(req.uid, date);
+      if (free.length) {
+        await db.prepare('INSERT INTO sessions(user_id,topic_id,subject_id,date,hour,minutes) VALUES(?,?,?,?,?,?)')
+          .run(req.uid, item.topic_id, item.subject_id, date, free[0], item.minutes);
+        break;
+      }
+    }
+  }
+  res.json({ resolved: scheduledConflicts.length });
+}));
+
+// SS3/SS4/SS7 generic CRUD
+function crud(base, table, columns, scope, parent) {
+  const scopedSelect = 'SELECT * FROM ' + table + ' WHERE ' + scope;
+
+  router.post(base, wrap(async (req, res) => {
+    if (parent) {
+      const allowed = await db.prepare('SELECT 1 FROM ' + parent[1] + ' WHERE id=? AND ' + parent[2])
+        .get(req.body[parent[0]], req.uid);
+      if (!allowed) throw new Error('Not allowed');
+    }
+
+    const fields = columns.filter(key => key !== 'user_id');
+    const values = fields.map(key => {
+      const value = req.body[key];
+      return typeof value === 'object' && value !== null ? JSON.stringify(value) : (value ?? null);
+    });
+    const allFields = ['subjects', 'exams', 'sessions'].includes(table) ? ['user_id', ...fields] : fields;
+    const allValues = allFields[0] === 'user_id' ? [req.uid, ...values] : values;
+    const inserted = await db.prepare(
+      'INSERT INTO ' + table + '(' + allFields.join(',') + ') VALUES(' + allFields.map(() => '?').join(',') + ')'
+    ).run(...allValues);
+    res.json({ id: inserted.lastInsertRowid });
   }));
-  r.put(base + '/:id', wrap((q, s) => {
-    const k = cols.filter(c => c in q.body && c !== 'user_id');
-    if (k.length) db.prepare(`UPDATE ${table} SET ${k.map(c => c + '=?')} WHERE id=? AND id IN (SELECT id FROM (${sel}))`).run(...k.map(c => (typeof q.body[c] === 'object' && q.body[c] !== null ? JSON.stringify(q.body[c]) : q.body[c])), q.params.id, q.uid);
-    s.json({ ok: true });
+
+  router.put(base + '/:id', wrap(async (req, res) => {
+    const fields = columns.filter(column => column in req.body && column !== 'user_id');
+    if (fields.length) {
+      const values = fields.map(column => {
+        const value = req.body[column];
+        return typeof value === 'object' && value !== null ? JSON.stringify(value) : value;
+      });
+      await db.prepare(
+        'UPDATE ' + table + ' SET ' + fields.map(column => column + '=?').join(',') +
+        ' WHERE id=? AND id IN (SELECT id FROM (' + scopedSelect + '))'
+      ).run(...values, req.params.id, req.uid);
+    }
+    res.json({ ok: true });
   }));
-  r.delete(base + '/:id', wrap((q, s) => { db.prepare(`DELETE FROM ${table} WHERE id=? AND id IN (SELECT id FROM (${sel}))`).run(q.params.id, q.uid); s.json({ ok: true }); }));
+
+  router.delete(base + '/:id', wrap(async (req, res) => {
+    await db.prepare(
+      'DELETE FROM ' + table + ' WHERE id=? AND id IN (SELECT id FROM (' + scopedSelect + '))'
+    ).run(req.params.id, req.uid);
+    res.json({ ok: true });
+  }));
 }
+
 const OWN_TOPIC = 'subject_id IN (SELECT id FROM subjects WHERE user_id=?)';
 crud('/subjects', 'subjects', ['name', 'doctor', 'credits', 'target'], 'user_id=?');
 crud('/topics', 'topics', ['subject_id', 'name', 'ord', 'status', 'difficulty', 'est', 'prereq', 'reviewed'], OWN_TOPIC, ['subject_id', 'subjects', 'user_id=?']);
 crud('/exams', 'exams', ['subject_id', 'title', 'date', 'topics'], 'user_id=?', ['subject_id', 'subjects', 'user_id=?']);
 crud('/sessions', 'sessions', ['topic_id', 'subject_id', 'date', 'hour', 'minutes', 'kind'], 'user_id=?', ['subject_id', 'subjects', 'user_id=?']);
-r.get('/subjects', (q, s) => s.json(L.subjectsRanked(q.uid).map(sub => {
-  const T = L.allTopics(q.uid).filter(t => t.subject_id === sub.id), g = db.prepare('SELECT AVG(score) a FROM grades WHERE topic_id IN (SELECT id FROM topics WHERE subject_id=?)').get(sub.id).a;
-  const done = T.filter(t => t.status === 'Done').length;
-  return { ...sub, topicCount: T.length, doneCount: done, progress: T.length ? Math.round(done * 100 / T.length) : 0, avgGrade: g == null ? null : Math.round(g) };
-})));
-r.get('/subjects/:id', wrap((q, s) => {
-  const sub = L.subjectsRanked(q.uid).find(x => x.id == q.params.id); if (!sub) throw new Error('Not found');
-  const topics = L.allTopics(q.uid).filter(t => t.subject_id == sub.id).map(t => ({ ...t, grades: db.prepare('SELECT * FROM grades WHERE topic_id=?').all(t.id), remainingMin: 0 }));
-  s.json({ ...sub, topics });
-}));
-// SS7 grades (FR-13): score < 60 auto-marks topic Hard (FR-8)
-r.post('/grades', wrap((q, s) => {
-  const { topic_id, title, score } = q.body;
-  if (!db.prepare(`SELECT 1 FROM topics WHERE id=? AND ${OWN_TOPIC}`).get(topic_id, q.uid)) throw new Error('Not allowed');
-  db.prepare('INSERT INTO grades(topic_id,title,score,date) VALUES(?,?,?,?)').run(topic_id, title || 'Quiz', score, today());
-  db.prepare('UPDATE topics SET reviewed=?,difficulty=CASE WHEN ?<60 THEN \'Hard\' ELSE difficulty END WHERE id=?').run(today(), score, topic_id); s.json({ ok: true });
-}));
-r.delete('/grades/:id', (q, s) => { db.prepare(`DELETE FROM grades WHERE id=? AND topic_id IN (SELECT id FROM topics WHERE ${OWN_TOPIC})`).run(q.params.id, q.uid); s.json({ ok: true }); });
 
-// ---- SS5 Cognitive profiling (FR-9, FR-10)
-r.get('/cognitive', (q, s) => s.json(L.lastCog(q.uid) || null));
-r.post('/cognitive', wrap((q, s) => {
-  const { memCorrect, memTotal, concCorrect, concTotal, avgMs } = q.body, hour = new Date().getHours(), period = hour < 15 ? 'Morning' : 'Night';
-  const memory = Math.round(100 * memCorrect / memTotal), speed = Math.max(0, Math.min(100, 100 - (avgMs - 400) / 12));
-  const conc = Math.round(0.7 * 100 * concCorrect / concTotal + 0.3 * speed), avg = (memory + conc) / 2, rec = avg >= 80 ? 90 : avg >= 60 ? 60 : avg >= 40 ? 45 : 30;
-  db.prepare('INSERT INTO cog(user_id,memory,conc,rec,peak,date,period) VALUES(?,?,?,?,?,?,?)').run(q.uid, memory, conc, rec, period, today(), period);
-  const best = db.prepare('SELECT period FROM cog WHERE user_id=? ORDER BY conc DESC LIMIT 1').get(q.uid).period;
-  db.prepare('UPDATE cog SET peak=? WHERE user_id=?').run(best, q.uid); s.json(L.lastCog(q.uid));
+router.get('/subjects', wrap(async (req, res) => {
+  const [subjects, topics] = await Promise.all([
+    L.subjectsRanked(req.uid),
+    L.allTopics(req.uid)
+  ]);
+  const result = [];
+  for (const subject of subjects) {
+    const subjectTopics = topics.filter(topic => topic.subject_id === subject.id);
+    const grades = await db.prepare('SELECT AVG(score) a FROM grades WHERE topic_id IN (SELECT id FROM topics WHERE subject_id=?)').get(subject.id);
+    const done = subjectTopics.filter(topic => topic.status === 'Done').length;
+    result.push({
+      ...subject,
+      topicCount: subjectTopics.length,
+      doneCount: done,
+      progress: subjectTopics.length ? Math.round(done * 100 / subjectTopics.length) : 0,
+      avgGrade: grades.a == null ? null : Math.round(grades.a)
+    });
+  }
+  res.json(result);
 }));
 
-// ---- SS9/SS10 exams read
-r.get('/exams', (q, s) => s.json(L.exams(q.uid)));
+router.get('/subjects/:id', wrap(async (req, res) => {
+  const [subjects, allTopics] = await Promise.all([
+    L.subjectsRanked(req.uid),
+    L.allTopics(req.uid)
+  ]);
+  const subject = subjects.find(item => item.id == req.params.id);
+  if (!subject) throw new Error('Not found');
+  const topics = [];
+  for (const topic of allTopics.filter(item => item.subject_id == subject.id)) {
+    const grades = await db.prepare('SELECT * FROM grades WHERE topic_id=?').all(topic.id);
+    topics.push({ ...topic, grades, remainingMin: 0 });
+  }
+  res.json({ ...subject, topics });
+}));
 
-// ---- SS11/SS12 sessions + schedule
-r.get('/sessions', (q, s) => {
-  L.markMissed(q.uid);
-  s.json(db.prepare('SELECT s.*,t.name topic,sub.name subject FROM sessions s LEFT JOIN topics t ON t.id=s.topic_id LEFT JOIN subjects sub ON sub.id=s.subject_id WHERE s.user_id=? AND s.status!=\'Rescheduled\' ORDER BY date,hour').all(q.uid));
+// SS7 grades
+router.post('/grades', wrap(async (req, res) => {
+  const { topic_id, title, score } = req.body;
+  const allowed = await db.prepare('SELECT 1 FROM topics WHERE id=? AND ' + OWN_TOPIC).get(topic_id, req.uid);
+  if (!allowed) throw new Error('Not allowed');
+  await db.prepare('INSERT INTO grades(topic_id,title,score,date) VALUES(?,?,?,?)')
+    .run(topic_id, title || 'Quiz', score, today());
+  await db.prepare("UPDATE topics SET reviewed=?,difficulty=CASE WHEN ?<60 THEN 'Hard' ELSE difficulty END WHERE id=?")
+    .run(today(), score, topic_id);
+  res.json({ ok: true });
+}));
+
+router.delete('/grades/:id', wrap(async (req, res) => {
+  await db.prepare('DELETE FROM grades WHERE id=? AND topic_id IN (SELECT id FROM topics WHERE ' + OWN_TOPIC + ')')
+    .run(req.params.id, req.uid);
+  res.json({ ok: true });
+}));
+
+// SS5 Cognitive profiling
+router.get('/cognitive', wrap(async (req, res) => {
+  res.json((await L.lastCog(req.uid)) || null);
+}));
+
+router.post('/cognitive', wrap(async (req, res) => {
+  const { memCorrect, memTotal, concCorrect, concTotal, avgMs } = req.body;
+  const hour = new Date().getHours(), period = hour < 15 ? 'Morning' : 'Night';
+  const memory = Math.round(100 * memCorrect / memTotal);
+  const speed = Math.max(0, Math.min(100, 100 - (avgMs - 400) / 12));
+  const concentration = Math.round(0.7 * 100 * concCorrect / concTotal + 0.3 * speed);
+  const average = (memory + concentration) / 2;
+  const recommended = average >= 80 ? 90 : average >= 60 ? 60 : average >= 40 ? 45 : 30;
+  await db.prepare('INSERT INTO cog(user_id,memory,conc,rec,peak,date,period) VALUES(?,?,?,?,?,?,?)')
+    .run(req.uid, memory, concentration, recommended, period, today(), period);
+  const best = await db.prepare('SELECT period FROM cog WHERE user_id=? ORDER BY conc DESC LIMIT 1').get(req.uid);
+  await db.prepare('UPDATE cog SET peak=? WHERE user_id=?').run(best.period, req.uid);
+  res.json(await L.lastCog(req.uid));
+}));
+
+// SS9/SS10 exams
+router.get('/exams', wrap(async (req, res) => res.json(await L.exams(req.uid))));
+
+// SS11/SS12 sessions + schedule
+router.get('/sessions', wrap(async (req, res) => {
+  await L.markMissed(req.uid);
+  const sessions = await db.prepare("SELECT s.*,t.name topic,sub.name subject FROM sessions s LEFT JOIN topics t ON t.id=s.topic_id LEFT JOIN subjects sub ON sub.id=s.subject_id WHERE s.user_id=? AND s.status!='Rescheduled' ORDER BY date,hour").all(req.uid);
+  res.json(sessions);
+}));
+
+router.patch('/sessions/:id', wrap(async (req, res) => {
+  const { status, doneMinutes } = req.body;
+  const session = await db.prepare('SELECT * FROM sessions WHERE id=? AND user_id=?').get(req.params.id, req.uid);
+  if (!session) throw new Error('Not found');
+  const remaining = status === 'Partial' ? Math.max(0, session.minutes - (doneMinutes || 0)) : 0;
+  await db.prepare('UPDATE sessions SET status=?,remaining=? WHERE id=?').run(status, remaining, session.id);
+  if (status === 'Done' || status === 'Partial') {
+    await L.recalibrate(session.topic_id, session.minutes, status === 'Done' ? (doneMinutes || session.minutes) : doneMinutes);
+  }
+  res.json({ remaining });
+}));
+
+router.post('/schedule/generate', wrap(async (req, res) => res.json(await L.generate(req.uid))));
+router.post('/schedule/reschedule', wrap(async (req, res) => res.json(await L.reschedule(req.uid))));
+router.post('/schedule/remedial', wrap(async (req, res) => res.json(await L.remedial(req.uid))));
+
+router.post('/schedule/emergency', wrap(async (req, res) => {
+  const { from, to } = req.body;
+  const span = L.daysBetween(from, to) + 1;
+  const blocked = Array.from({ length: span }, (_, i) => addDays(from, i));
+  res.json(await L.generate(req.uid, from < today() ? today() : from, span + 7, blocked));
+}));
+
+// Dashboard + Analytics
+router.get('/dashboard', wrap(async (req, res) => {
+  await L.markMissed(req.uid);
+  const date = today();
+  const [sessions, exams, free] = await Promise.all([
+    db.prepare('SELECT s.*,t.name topic,sub.name subject FROM sessions s LEFT JOIN topics t ON t.id=s.topic_id LEFT JOIN subjects sub ON sub.id=s.subject_id WHERE s.user_id=? AND date=? ORDER BY hour').all(req.uid, date),
+    L.exams(req.uid),
+    L.weeklyFreeHours(req.uid)
+  ]);
+  const doneMinutes = sessions.reduce((sum, session) =>
+    sum + (session.status === 'Done' ? session.minutes : session.status === 'Partial' ? session.minutes - session.remaining : 0), 0);
+  const plannedMinutes = sessions.reduce((sum, session) => sum + (session.status === 'Skipped' ? 0 : session.minutes), 0);
+  const week = await db.prepare("SELECT COALESCE(SUM(minutes),0) m FROM sessions WHERE user_id=? AND status='Planned' AND date>=? AND date<?")
+    .get(req.uid, date, addDays(date, 7));
+  const [user, subjects, topics] = await Promise.all([
+    L.user(req.uid),
+    L.subjectsRanked(req.uid),
+    L.allTopics(req.uid)
+  ]);
+  const weekPlanned = week.m / 60;
+  res.json({
+    user: user.name,
+    hoursDone: +(doneMinutes / 60).toFixed(1),
+    hoursPlanned: +(plannedMinutes / 60).toFixed(1),
+    tasksDone: sessions.filter(item => item.status === 'Done').length,
+    tasksTotal: sessions.length,
+    subjects: subjects.length,
+    exams: exams.length,
+    plan: sessions,
+    deadlines: exams.slice(0, 5),
+    weak: topics.filter(item => item.cls === 'Weak'),
+    overload: weekPlanned > free,
+    weekPlanned,
+    free
+  });
+}));
+
+router.get('/analytics', wrap(async (req, res) => {
+  const [topics, subjects] = await Promise.all([
+    L.allTopics(req.uid),
+    L.subjectsRanked(req.uid)
+  ]);
+  const subjectStats = subjects.map(subject => {
+    const ownTopics = topics.filter(topic => topic.subject_id === subject.id);
+    const rated = ownTopics.filter(topic => topic.mastery != null);
+    return {
+      id: subject.id,
+      name: subject.name,
+      progress: ownTopics.length ? Math.round(100 * ownTopics.filter(topic => topic.status === 'Done').length / ownTopics.length) : 0,
+      avg: rated.length ? Math.round(rated.reduce((sum, topic) => sum + topic.mastery, 0) / rated.length) : null
+    };
+  });
+  const remedial = [];
+  for (const topic of topics.filter(item => item.cls === 'Weak')) {
+    const prerequisite = topics.find(item => item.id === topic.prereq);
+    const planned = await db.prepare("SELECT 1 FROM sessions WHERE topic_id=? AND kind='remedial' AND status='Planned'").get(topic.id);
+    remedial.push({
+      ...topic,
+      prereqWeak: prerequisite && prerequisite.cls === 'Weak' ? prerequisite.name : null,
+      planned: !!planned
+    });
+  }
+  res.json({
+    overall: topics.length ? Math.round(100 * topics.filter(item => item.status === 'Done').length / topics.length) : 0,
+    subjects: subjectStats,
+    topics,
+    remedial
+  });
+}));
+
+// Database readiness endpoint used for production verification.
+const health = wrap(async (_req, res) => {
+  await initDatabase();
+  const check = await db.prepare('SELECT 1 AS ok').get();
+  res.status(200).json({ ok: check.ok === 1, service: 'learnpath-api', database: 'connected' });
 });
-r.patch('/sessions/:id', wrap((q, s) => {
-  const { status, doneMinutes } = q.body, ses = db.prepare('SELECT * FROM sessions WHERE id=? AND user_id=?').get(q.params.id, q.uid); if (!ses) throw new Error('Not found');
-  const rem = status === 'Partial' ? Math.max(0, ses.minutes - (doneMinutes || 0)) : 0;
-  db.prepare('UPDATE sessions SET status=?,remaining=? WHERE id=?').run(status, rem, ses.id);
-  if (status === 'Done' || status === 'Partial') L.recalibrate(ses.topic_id, ses.minutes, status === 'Done' ? (doneMinutes || ses.minutes) : doneMinutes);
-  s.json({ remaining: rem });
-}));
-r.post('/schedule/generate', (q, s) => s.json(L.generate(q.uid)));
-r.post('/schedule/reschedule', (q, s) => s.json(L.reschedule(q.uid)));
-r.post('/schedule/remedial', (q, s) => s.json(L.remedial(q.uid)));
-r.post('/schedule/emergency', wrap((q, s) => { // SS12 FR-24
-  const { from, to } = q.body, span = L.daysBetween(from, to) + 1, blocked = Array.from({ length: span }, (_, i) => addDays(from, i));
-  s.json(L.generate(q.uid, from < today() ? today() : from, span + 7, blocked));
-}));
+app.get('/health', health);
+router.get('/health', health);
 
-// ---- Dashboard + Analytics (SS7/SS8/SS11)
-r.get('/dashboard', (q, s) => {
-  L.markMissed(q.uid);
-  const t = today(), ses = db.prepare('SELECT s.*,t.name topic,sub.name subject FROM sessions s LEFT JOIN topics t ON t.id=s.topic_id LEFT JOIN subjects sub ON sub.id=s.subject_id WHERE s.user_id=? AND date=? ORDER BY hour').all(q.uid, t);
-  const doneMin = ses.reduce((a, x) => a + (x.status === 'Done' ? x.minutes : x.status === 'Partial' ? x.minutes - x.remaining : 0), 0), planned = ses.reduce((a, x) => a + (x.status === 'Skipped' ? 0 : x.minutes), 0);
-  const ex = L.exams(q.uid), weekPlanned = db.prepare("SELECT COALESCE(SUM(minutes),0) m FROM sessions WHERE user_id=? AND status='Planned' AND date>=? AND date<?").get(q.uid, t, addDays(t, 7)).m / 60, free = L.weeklyFreeHours(q.uid);
-  s.json({ user: L.user(q.uid).name, hoursDone: +(doneMin / 60).toFixed(1), hoursPlanned: +(planned / 60).toFixed(1), tasksDone: ses.filter(x => x.status === 'Done').length, tasksTotal: ses.length, subjects: L.subjectsRanked(q.uid).length, exams: ex.length, plan: ses, deadlines: ex.slice(0, 5), weak: L.allTopics(q.uid).filter(x => x.cls === 'Weak'), overload: weekPlanned > free, weekPlanned, free });
-});
-r.get('/analytics', (q, s) => {
-  const T = L.allTopics(q.uid), subs = L.subjectsRanked(q.uid).map(x => { const t = T.filter(y => y.subject_id === x.id); return { id: x.id, name: x.name, progress: t.length ? Math.round(100 * t.filter(y => y.status === 'Done').length / t.length) : 0, avg: (() => { const g = t.filter(y => y.mastery != null); return g.length ? Math.round(g.reduce((a, y) => a + y.mastery, 0) / g.length) : null; })() }; });
-  const weak = T.filter(t => t.cls === 'Weak').map(t => { const pre = T.find(x => x.id === t.prereq); return { ...t, prereqWeak: pre && pre.cls === 'Weak' ? pre.name : null, planned: !!db.prepare("SELECT 1 FROM sessions WHERE topic_id=? AND kind='remedial' AND status='Planned'").get(t.id) }; });
-  s.json({ overall: T.length ? Math.round(100 * T.filter(t => t.status === 'Done').length / T.length) : 0, subjects: subs, topics: T, remedial: weak });
-});
+// Initialize schema + demo data before every API request (cached per warm instance).
+app.use('/api', wrap(async (_req, _res, next) => {
+  await initDatabase();
+  next();
+}), router);
 
-app.get('/health', (_q, s) => s.status(200).json({ ok: true, service: 'learnpath-api' }));
-app.use('/api', r);
-const dist = path.join(__dirname, '../client/dist');
-app.use(express.static(dist)); app.get('*', (q, s) => s.sendFile(path.join(dist, 'index.html'), e => e && s.status(404).send('Run the client with npm run dev')));
-app.listen(process.env.PORT || 4000, () => console.log('LearnPath API on :' + (process.env.PORT || 4000)));
+// On local development, continue to support npm start. Vercel imports the Express app.
+if (!process.env.VERCEL) {
+  const port = process.env.PORT || 4000;
+  app.listen(port, () => console.log('LearnPath API on :' + port));
+}
+
+module.exports = app;
