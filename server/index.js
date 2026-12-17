@@ -144,6 +144,7 @@ r.get('/analytics', (q, s) => {
   s.json({ overall: T.length ? Math.round(100 * T.filter(t => t.status === 'Done').length / T.length) : 0, subjects: subs, topics: T, remedial: weak });
 });
 
+app.get('/health', (_q, s) => s.status(200).json({ ok: true, service: 'learnpath-api' }));
 app.use('/api', r);
 const dist = path.join(__dirname, '../client/dist');
 app.use(express.static(dist)); app.get('*', (q, s) => s.sendFile(path.join(dist, 'index.html'), e => e && s.status(404).send('Run the client with npm run dev')));
