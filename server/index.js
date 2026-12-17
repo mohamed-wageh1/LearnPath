@@ -9,6 +9,8 @@ const app=express();
 app.use(cors({origin:true,credentials:true}));
 app.use(express.json({limit:'1mb'}));
 const router=express.Router();
+app.use(asyncRoute(async(q,s,next)=>{await seed();next();}));
+if(process.env.NODE_ENV==='production'&&!process.env.JWT_SECRET)throw new Error('JWT_SECRET must be configured in production');
 const SECRET=process.env.JWT_SECRET||'learnpath-local-development-only';
 const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const sign=u=>({token:jwt.sign({uid:String(u._id)},SECRET,{expiresIn:'7d'}),user:{id:String(u._id),name:u.name,email:u.email}});
