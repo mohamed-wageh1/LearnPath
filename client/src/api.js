@@ -1,11 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 
-// Leave VITE_API_URL empty for local development (Vite proxies /api to localhost:4000).
-// In production, set it to the backend origin, e.g. https://learnpath-api.onrender.com.
-const configuredApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-const API_ROOT = configuredApiUrl
-  ? `${configuredApiUrl}${configuredApiUrl.endsWith('/api') ? '' : '/api'}`
-  : '/api';
+// The frontend and API share one Vercel origin; Vite proxies /api locally.
+const API_ROOT = '/api';
 export async function api(method, path, body) {
   const r = await fetch(API_ROOT + path, { method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('lp_token') }, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
