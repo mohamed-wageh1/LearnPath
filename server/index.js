@@ -3,7 +3,7 @@ const cors=require('cors');
 const jwt=require('jsonwebtoken');
 const bcrypt=require('bcryptjs');
 const path=require('path');
-const {col,id,today,addDays,daysBetween,clean,many,seed}=require('./db');
+const {database,col,id,today,addDays,daysBetween,clean,many,seed}=require('./db');
 const L=require('./logic');
 const app=express();
 app.use(cors({origin:true,credentials:true}));
@@ -62,7 +62,7 @@ router.post('/schedule/emergency',asyncRoute(async(q,s)=>{const {from,to}=q.body
 router.get('/dashboard',asyncRoute(async(q,s)=>{await L.markMissed(q.uid);const date=today(),sessions=many(await(await col('sessions')).find({user_id:q.uid,date}).sort({hour:1}).toArray()),topics=many(await(await col('topics')).find({}).toArray()),subjects=many(await(await col('subjects')).find({user_id:q.uid}).toArray()),tm=Object.fromEntries(topics.map(x=>[x.id,x.name])),sm=Object.fromEntries(subjects.map(x=>[x.id,x.name])),plan=sessions.map(x=>({...x,topic:tm[x.topic_id],subject:sm[x.subject_id]})),doneMin=plan.reduce((a,x)=>a+(x.status==='Done'?x.minutes:x.status==='Partial'?x.minutes-x.remaining:0),0),planned=plan.reduce((a,x)=>a+(x.status==='Skipped'?0:x.minutes),0),ex=await L.exams(q.uid),week=await(await col('sessions')).find({user_id:q.uid,status:'Planned',date:{$gte:date,$lt:addDays(date,7)}}).toArray(),weekPlanned=week.reduce((a,x)=>a+x.minutes,0)/60,free=await L.weeklyFreeHours(q.uid);s.json({user:(await L.user(q.uid)).name,hoursDone:+(doneMin/60).toFixed(1),hoursPlanned:+(planned/60).toFixed(1),tasksDone:plan.filter(x=>x.status==='Done').length,tasksTotal:plan.length,subjects:subjects.length,exams:ex.length,plan,deadlines:ex.slice(0,5),weak:(await L.allTopics(q.uid)).filter(x=>x.cls==='Weak'),overload:weekPlanned>free,weekPlanned,free});}));
 router.get('/analytics',asyncRoute(async(q,s)=>{const ts=await L.allTopics(q.uid),subs=await L.subjectsRanked(q.uid),out=[];for(const x of subs){const t=ts.filter(y=>y.subject_id===x.id),g=t.filter(y=>y.mastery!=null);out.push({id:x.id,name:x.name,progress:t.length?Math.round(100*t.filter(y=>y.status==='Done').length/t.length):0,avg:g.length?Math.round(g.reduce((a,y)=>a+y.mastery,0)/g.length):null});}const weak=ts.filter(t=>t.cls==='Weak').map(t=>({...t,planned:false}));s.json({overall:ts.length?Math.round(100*ts.filter(t=>t.status==='Done').length/ts.length):0,subjects:out,topics:ts,remedial:weak});}));
 app.use('/api',router);
-app.get('/api/health',(q,s)=>s.json({ok:true,service:'LearnPath API'}));
+app.get('/api/health',asyncRoute(async(q,s)=>{const db=await database();await db.command({ping:1});s.json({ok:true,service:'LearnPath API',database:'connected'});}));
 app.use((err,q,s,n)=>{console.error(err);s.status(err.status||500).json({error:err.message||'Internal server error'});});
 if(require.main===module){app.use(express.static(path.join(__dirname,'../client/dist')));app.get('*',(q,s)=>s.sendFile(path.join(__dirname,'../client/dist/index.html')));seed().then(()=>app.listen(process.env.PORT||4000,()=>console.log('LearnPath API on :'+(process.env.PORT||4000)))).catch(e=>{console.error(e);process.exit(1);});}
 module.exports=app;
