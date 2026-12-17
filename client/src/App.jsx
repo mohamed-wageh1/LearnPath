@@ -11,7 +11,7 @@ import Progress from './pages/Progress.jsx';
 import Settings from './pages/Settings.jsx';
 
 function Auth({ onLogin }) {
-  const [mode, setMode] = useState('login'); const [f, setF] = useState({ email: 'hassan@aiu.edu.eg', password: '123456', name: '' }); const [err, setErr] = useState('');
+  const [mode, setMode] = useState('login'); const [f, setF] = useState({ email: '', password: '', name: '' }); const [err, setErr] = useState('');
   const go = async () => {
     try {
       if (mode === 'reset') { await post('/auth/reset', f); setMode('login'); setErr('Password updated. Log in now.'); return; }
@@ -24,8 +24,8 @@ function Auth({ onLogin }) {
       <Card className="w-full max-w-sm">
         <h1 className="text-2xl font-bold text-brand">LearnPath</h1><p className="text-slate-500 mb-4 text-sm">Your smart study planner</p>
         {mode === 'register' && <Input label="Name" value={f.name} onChange={s('name')} />}
-        <Input label="Email" value={f.email} onChange={s('email')} />
-        <Input label={mode === 'reset' ? 'New password' : 'Password'} type="password" value={f.password} onChange={s('password')} />
+        <Input label="Email" type="email" autoComplete="off" value={f.email} onChange={s('email')} />
+        <Input label={mode === 'reset' ? 'New password' : 'Password'} type="password" autoComplete="off" value={f.password} onChange={s('password')} />
         {err && <p className="text-sm text-red-600 mb-2">{err}</p>}
         <Btn className="w-full" onClick={go}>{mode === 'login' ? 'Log in' : mode === 'register' ? 'Create account' : 'Reset password'}</Btn>
         <div className="flex justify-between mt-3 text-sm text-brand">
