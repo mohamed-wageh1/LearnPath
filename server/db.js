@@ -139,7 +139,7 @@ async function seed() {
     0: [['Arrays & Linked Lists', 'Done', 'Easy', 2, [88, 92], 3], ['Stacks & Queues', 'Done', 'Medium', 3, [75], 5], ['Trees & BSTs', 'In Progress', 'Hard', 4, [48, 55], 20], ['Graphs', 'To-Do', 'Hard', 5, [], null], ['Sorting Algorithms', 'In Progress', 'Medium', 3, [65], 8]],
     1: [['HTML & CSS', 'Done', 'Easy', 2, [95], 2], ['JavaScript Basics', 'Done', 'Medium', 3, [85], 4], ['React Components', 'In Progress', 'Medium', 4, [70], 6], ['REST APIs', 'To-Do', 'Hard', 4, [], null]],
     2: [['Limits', 'Done', 'Medium', 3, [78], 6], ['Derivatives', 'In Progress', 'Hard', 4, [52], 18], ['Integrals', 'To-Do', 'Hard', 5, [], null]],
-    3: [['Kinematics', 'Done', 'Easy', 2, [82], 4], ['Newton\\'s Laws', 'In Progress', 'Medium', 3, [58], 15], ['Energy & Work', 'To-Do', 'Medium', 3, [], null]]
+    3: [['Kinematics', 'Done', 'Easy', 2, [82], 4], ['Newton\'s Laws', 'In Progress', 'Medium', 3, [58], 15], ['Energy & Work', 'To-Do', 'Medium', 3, [], null]]
   };
 
   const ids = {};
