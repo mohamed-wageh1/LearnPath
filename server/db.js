@@ -92,7 +92,7 @@ let initPromise;
 async function initDatabase() {
   if (!initPromise) {
     initPromise = (async () => {
-      await db.exec(\`
+      await db.exec(`
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE,password TEXT,name TEXT,major TEXT,year INT,sleep TEXT DEFAULT '23:00',wake TEXT DEFAULT '07:00');
         CREATE TABLE IF NOT EXISTS busy(user_id INT,day INT,hour INT,PRIMARY KEY(user_id,day,hour));
         CREATE TABLE IF NOT EXISTS subjects(id INTEGER PRIMARY KEY,user_id INT,name TEXT,doctor TEXT,credits INT,target INT);
@@ -102,7 +102,7 @@ async function initDatabase() {
         CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY,user_id INT,topic_id INT,subject_id INT,date TEXT,hour INT,minutes INT DEFAULT 60,status TEXT DEFAULT 'Planned',remaining INT DEFAULT 0,kind TEXT DEFAULT 'study',moved INT DEFAULT 0);
         CREATE TABLE IF NOT EXISTS cog(id INTEGER PRIMARY KEY,user_id INT,memory INT,conc INT,rec INT,peak TEXT,date TEXT,period TEXT);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,user_id INT,title TEXT,date TEXT,hour INT);
-      \`);
+      `);
       await seed();
     })().catch(error => {
       initPromise = null;
