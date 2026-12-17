@@ -8,7 +8,7 @@ async function database() {
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is not configured');
   if (!clientPromise) {
     const client = new MongoClient(process.env.MONGODB_URI, { maxPoolSize: 10, serverSelectionTimeoutMS: 10000 });
-    clientPromise = client.connect().then(c => c.db(dbName)).catch(e => { clientPromise = null; throw e; });
+    clientPromise = client.connect().then(async c => { const db=c.db(dbName); await Promise.all([db.collection('users').createIndex({email:1},{unique:true}),db.collection('busy').createIndex({user_id:1,day:1,hour:1},{unique:true}),db.collection('subjects').createIndex({user_id:1}),db.collection('topics').createIndex({subject_id:1}),db.collection('grades').createIndex({topic_id:1}),db.collection('exams').createIndex({user_id:1,date:1}),db.collection('sessions').createIndex({user_id:1,date:1,hour:1}),db.collection('cog').createIndex({user_id:1,date:-1}),db.collection('events').createIndex({user_id:1,date:1,hour:1})]); return db; }).catch(e => { clientPromise = null; throw e; });
   }
   return clientPromise;
 }
