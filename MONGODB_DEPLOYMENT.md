@@ -21,4 +21,4 @@ Install dependencies from the repository root with `npm install`, then run:
 - `npm start` to start the Express API on port 4000.
 - `npm run dev --prefix client` in another terminal for Vite (the Vite config proxies `/api` to port 4000).
 
-The demo seed account is `hassan@aiu.edu.eg` / `123456`. Change or remove demo credentials before using the app with real users.
+The demo seed account (`hassan@aiu.edu.eg` / `123456`) is created only in local development. Production deployments do not seed demo credentials.
