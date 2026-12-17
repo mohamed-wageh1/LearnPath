@@ -21,6 +21,8 @@ const clean = x => { if (!x) return null; const {_id,...v}=x; return {...v,id:St
 const many = xs => xs.map(clean);
 async function seed() {
   if (seeded) return;
+  // Never create a publicly known demo account in production.
+  if (process.env.NODE_ENV === 'production') { seeded = true; return; }
   const users=await col('users');
   if (await users.countDocuments({})===0) {
     const uid=id(), t=today(), d=n=>addDays(t,n);
