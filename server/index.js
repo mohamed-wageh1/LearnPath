@@ -367,7 +367,7 @@ const health = wrap(async (_req, res) => {
   res.status(200).json({ ok: check.ok === 1, service: 'learnpath-api', database: 'connected' });
 });
 app.get('/health', health);
-router.get('/health', health);
+app.get('/api/health', health);
 
 // Initialize schema + demo data before every API request (cached per warm instance).
 app.use('/api', wrap(async (_req, _res, next) => {
